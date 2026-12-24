@@ -1,12 +1,7 @@
-import { ANDROID_NATIVE_BRIDGE_KOTLIN } from './androidBridgeCode.ts';
-
 export interface AndroidProjectFile {
   path: string;
   content: string;
 }
-
-const HOSTED_APP_URL =
-  'https://ais-pre-yydv3hwggewxjdt6dtrxfs-73296493884.asia-east1.run.app';
 
 const SETTINGS_GRADLE_KTS = `pluginManagement {
     repositories {
@@ -53,8 +48,8 @@ android {
         applicationId = "com.bikashahammed.directorycollector"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
     }
 
     buildTypes {
@@ -85,8 +80,8 @@ dependencies {
 }
 `;
 
-const PROGUARD_RULES = `# Keep JavaScript bridge interface methods
--keepclassmembers class com.bikashahammed.businesslinkhunter.bridge.NativeHunterBridge {
+const PROGUARD_RULES = `# Keep JavaScript bridge methods
+-keepclassmembers class com.bikashahammed.directorycollector.NativeHunterBridge {
     @android.webkit.JavascriptInterface <methods>;
 }
 `;
@@ -96,6 +91,9 @@ const ANDROID_MANIFEST = `<?xml version="1.0" encoding="utf-8"?>
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <application
         android:allowBackup="true"
@@ -154,30 +152,23 @@ const LAUNCHER_FG_XML = `<?xml version="1.0" encoding="utf-8"?>
     android:viewportWidth="72"
     android:viewportHeight="72">
     <group android:translateX="9" android:translateY="9" android:scaleX="0.75" android:scaleY="0.75">
-        <!-- Outer fire plume -->
         <path
             android:fillColor="#EF4444"
             android:pathData="M27,42.5C21.5,41.5 14,45 9.5,51.5C7,55.2 4.5,60.5 3.5,67C10,66 15.3,63.5 19,61C25.5,56.5 29,49 28,43.5L27,42.5Z" />
-        <!-- Mid amber flame -->
         <path
             android:fillColor="#FB923C"
             android:pathData="M26.5,43.5C21.8,44 15.5,48.5 11.5,59.5C22.5,55.5 27,49.2 27.5,44.5L26.5,43.5Z" />
-        <!-- Inner yellow-white core -->
         <path
             android:fillColor="#FEF08A"
             android:pathData="M26.2,44.2C23,45 19,48.6 17.5,53.6C22.5,52.1 26.1,48.1 26.9,44.9L26.2,44.2Z" />
-        <!-- Fins -->
         <path android:fillColor="#8B5CF6" android:pathData="M31,27L16.5,31.5L26,40.5L31,27Z" />
         <path android:fillColor="#EC4899" android:pathData="M44,40L39.5,54.5L30.5,45L44,40Z" />
-        <!-- Fuselage -->
         <path
             android:fillColor="#FFFFFF"
             android:pathData="M57,12.5C46.5,11.2 35.8,16.8 28,26.5L24.5,31.5L39.5,46.5L44.5,43C54.2,35.2 59.8,24.5 58.5,14L57,12.5Z" />
-        <!-- Nose cone -->
         <path
             android:fillColor="#EC4899"
             android:pathData="M57,12.5C53.8,12.1 50.6,12.4 47.6,13.4L58.1,23.9C59.1,20.9 59.4,17.7 59,14.5L57,12.5Z" />
-        <!-- Porthole -->
         <path
             android:fillColor="#06164A"
             android:strokeColor="#00E5FF"
@@ -194,34 +185,325 @@ const MIPMAP_LAUNCHER_XML = `<?xml version="1.0" encoding="utf-8"?>
 </adaptive-icon>
 `;
 
-const MAIN_ACTIVITY_KT = `package com.bikashahammed.directorycollector
+const NATIVE_BRIDGE_KT = `package com.bikashahammed.directorycollector
 
 import android.annotation.SuppressLint
-import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
-import android.graphics.Color
-import android.net.Uri
-import android.os.Bundle
+import android.os.Build
 import android.os.Environment
-import android.webkit.CookieManager
-import android.webkit.DownloadListener
-import android.webkit.URLUtil
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.util.Base64
+import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
-import androidx.activity.OnBackPressedCallback
-import androidx.appcompat.app.AppCompatActivity
-import com.bikashahammed.businesslinkhunter.bridge.NativeHunterBridge
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.zip.GZIPInputStream
+import java.util.zip.Inflater
+import java.util.zip.InflaterInputStream
 
 /**
- * Directory Collector — Android WebView Wrapper
+ * Directory Collector — Standalone Android Native Bridge
  * Copyright © 2026 Bikash Ahammed. All Rights Reserved.
  * https://www.linkedin.com/in/bikash-ahammed-b351b7443
+ *
+ * - Runs completely standalone inside the APK (no external backend server required).
+ * - Zero-drop async HTML transfer via ConcurrentHashMap + takeResult(reqId).
+ * - Saves TXT / CSV / XLSX / JSON exports directly to the phone's Downloads folder.
+ */
+class NativeHunterBridge(
+    private val context: Context,
+    private val hostWebView: WebView
+) {
+    private val payloadStore = ConcurrentHashMap<String, String>()
+    private val executor = Executors.newFixedThreadPool(2)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    companion object {
+        const val MAX_BYTES = 2_600_000
+        const val MAX_REDIRECTS = 7
+        const val DESKTOP_CHROME_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    }
+
+    @JavascriptInterface
+    fun isAndroidApp(): Boolean = true
+
+    @JavascriptInterface
+    fun takeResult(reqId: String): String {
+        return payloadStore.remove(reqId) ?: ""
+    }
+
+    @JavascriptInterface
+    fun fetchStage1Async(reqId: String, rawUrl: String) {
+        executor.execute {
+            val json = JSONObject()
+            var currentUrl = rawUrl
+            val cookies = mutableMapOf<String, String>()
+            var status = 0
+            var html = ""
+            var ok = false
+            var errorMsg = ""
+
+            try {
+                for (hop in 0..MAX_REDIRECTS) {
+                    val parsed = URL(currentUrl)
+                    val proto = parsed.protocol.lowercase()
+                    if (proto != "http" && proto != "https") {
+                        throw SecurityException("Blocked non-HTTP protocol")
+                    }
+                    assertPublicAddress(parsed.host)
+
+                    val conn = (parsed.openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = false
+                        connectTimeout = 14000
+                        readTimeout = 14000
+                        requestMethod = "GET"
+                        setRequestProperty("User-Agent", DESKTOP_CHROME_UA)
+                        setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                        setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+                        setRequestProperty("Accept-Encoding", "gzip, deflate")
+                        if (cookies.isNotEmpty()) {
+                            setRequestProperty("Cookie", cookies.entries.joinToString("; ") { "\${it.key}=\${it.value}" })
+                        }
+                    }
+
+                    status = conn.responseCode
+                    conn.headerFields["Set-Cookie"]?.forEach { rawCookie ->
+                        val pair = rawCookie.substringBefore(";").trim()
+                        val idx = pair.indexOf("=")
+                        if (idx > 0) cookies[pair.substring(0, idx)] = pair.substring(idx + 1)
+                    }
+
+                    if (status in listOf(301, 302, 303, 307, 308)) {
+                        val location = conn.getHeaderField("Location") ?: break
+                        currentUrl = URL(parsed, location).toString()
+                        conn.disconnect()
+                        continue
+                    }
+
+                    val stream = if (status >= 400) conn.errorStream else conn.inputStream
+                    if (stream != null) {
+                        val enc = (conn.contentEncoding ?: "").lowercase()
+                        val decodedStream = when {
+                            enc.contains("gzip") -> GZIPInputStream(stream)
+                            enc.contains("deflate") -> InflaterInputStream(stream, Inflater(true))
+                            else -> stream
+                        }
+
+                        val buffer = ByteArray(8192)
+                        val out = ByteArrayOutputStream()
+                        var total = 0
+                        decodedStream.use { input ->
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                val allowed = minOf(read, MAX_BYTES - total)
+                                if (allowed > 0) {
+                                    out.write(buffer, 0, allowed)
+                                    total += allowed
+                                }
+                                if (total >= MAX_BYTES) break
+                            }
+                        }
+                        html = out.toString("UTF-8")
+                    }
+                    conn.disconnect()
+                    ok = status in 200..399 && html.isNotEmpty()
+                    if (!ok && errorMsg.isEmpty()) {
+                        errorMsg = "HTTP $status"
+                    }
+                    break
+                }
+            } catch (e: Exception) {
+                ok = false
+                errorMsg = e.message ?: "Network error"
+            }
+
+            json.put("ok", ok)
+            json.put("status", status)
+            json.put("finalUrl", currentUrl)
+            json.put("html", html)
+            if (errorMsg.isNotEmpty()) json.put("error", errorMsg)
+            deliver(reqId, json.toString())
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @JavascriptInterface
+    fun renderStage2Async(reqId: String, rawUrl: String) {
+        mainHandler.post {
+            val json = JSONObject()
+            try {
+                val hiddenWebView = WebView(context)
+                hiddenWebView.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    loadsImagesAutomatically = false
+                    blockNetworkImage = true
+                    cacheMode = WebSettings.LOAD_NO_CACHE
+                    userAgentString = DESKTOP_CHROME_UA
+                }
+
+                var finished = false
+                val complete: (String, Boolean, String) -> Unit = { html, ok, err ->
+                    if (!finished) {
+                        finished = true
+                        val finalUrl = hiddenWebView.url ?: rawUrl
+                        json.put("ok", ok)
+                        json.put("status", if (ok) 200 else 0)
+                        json.put("finalUrl", finalUrl)
+                        json.put("html", html.take(MAX_BYTES))
+                        if (err.isNotEmpty()) json.put("error", err)
+                        hiddenWebView.stopLoading()
+                        hiddenWebView.removeAllViews()
+                        hiddenWebView.destroy()
+                        deliver(reqId, json.toString())
+                    }
+                }
+
+                mainHandler.postDelayed({ complete("", false, "SPA render timeout") }, 20000L)
+
+                hiddenWebView.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): Boolean {
+                        val scheme = request?.url?.scheme?.lowercase() ?: return true
+                        return scheme != "http" && scheme != "https"
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        view?.evaluateJavascript(
+                            "(function(){ window.scrollTo(0, document.body.scrollHeight * 0.5); setTimeout(function(){ window.scrollTo(0, document.body.scrollHeight); }, 700); })();",
+                            null
+                        )
+                        mainHandler.postDelayed({
+                            if (finished) return@postDelayed
+                            view?.evaluateJavascript("document.documentElement.outerHTML") { rawJson ->
+                                val cleaned = try {
+                                    if (rawJson != null && rawJson.length >= 2) {
+                                        JSONTokener(rawJson).nextValue().toString()
+                                    } else ""
+                                } catch (_: Exception) {
+                                    ""
+                                }
+                                complete(cleaned, cleaned.isNotEmpty(), if (cleaned.isEmpty()) "Empty rendered DOM" else "")
+                            }
+                        }, 2400L)
+                    }
+                }
+
+                hiddenWebView.loadUrl(rawUrl)
+            } catch (e: Exception) {
+                json.put("ok", false)
+                json.put("status", 0)
+                json.put("finalUrl", rawUrl)
+                json.put("html", "")
+                json.put("error", e.message ?: "Stage 2 render error")
+                deliver(reqId, json.toString())
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun saveFileBase64(filename: String, mimeType: String, base64Data: String): Boolean {
+        return try {
+            val safeName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val bytes = Base64.decode(base64Data, Base64.DEFAULT)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                    put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return false
+                resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return false
+            } else {
+                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (!dir.exists()) dir.mkdirs()
+                FileOutputStream(File(dir, safeName)).use { it.write(bytes) }
+            }
+
+            mainHandler.post {
+                Toast.makeText(context, "Saved to Downloads/$safeName", Toast.LENGTH_LONG).show()
+            }
+            true
+        } catch (e: Exception) {
+            mainHandler.post {
+                Toast.makeText(context, "Export failed: \${e.message}", Toast.LENGTH_SHORT).show()
+            }
+            false
+        }
+    }
+
+    private fun deliver(reqId: String, jsonPayload: String) {
+        payloadStore[reqId] = jsonPayload
+        val safeId = reqId.replace("'", "")
+        mainHandler.post {
+            hostWebView.evaluateJavascript(
+                "window.__dcResolveBridge && window.__dcResolveBridge('$safeId')",
+                null
+            )
+        }
+    }
+
+    private fun assertPublicAddress(host: String) {
+        val lower = host.lowercase()
+        if (lower == "localhost" || lower.endsWith(".local") || lower.endsWith(".internal")) {
+            throw SecurityException("Blocked local hostname")
+        }
+        val addresses = InetAddress.getAllByName(host)
+        for (addr in addresses) {
+            if (addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress) {
+                throw SecurityException("Blocked private/loopback IP")
+            }
+        }
+    }
+}
+`;
+
+const MAIN_ACTIVITY_KT = `package com.bikashahammed.directorycollector
+
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.graphics.Color
+import android.os.Bundle
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AppCompatActivity
+import androidx.webkit.WebViewAssetLoader
+
+/**
+ * Directory Collector — Standalone Offline-Bundled Android APK
+ * Copyright © 2026 Bikash Ahammed. All Rights Reserved.
+ * https://www.linkedin.com/in/bikash-ahammed-b351b7443
+ *
+ * Serves the real compiled React UI locally from app/src/main/assets/www/
+ * via WebViewAssetLoader (zero external preview URL, zero 404).
  */
 class MainActivity : AppCompatActivity() {
 
@@ -229,8 +511,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var hunterBridge: NativeHunterBridge
 
     companion object {
-        // Points directly to the hosted Directory Collector web app.
-        const val APP_URL = "${HOSTED_APP_URL}"
+        const val ASSET_HOST = "appassets.androidplatform.net"
+        const val START_URL = "https://$ASSET_HOST/assets/www/index.html"
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -244,19 +526,25 @@ class MainActivity : AppCompatActivity() {
         webView.setBackgroundColor(Color.parseColor("#020518"))
         setContentView(webView)
 
-        hunterBridge = NativeHunterBridge(this)
+        val assetLoader = WebViewAssetLoader.Builder()
+            .setDomain(ASSET_HOST)
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
 
-        val settings = webView.settings
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        settings.databaseEnabled = true
-        settings.allowFileAccess = false
-        settings.allowContentAccess = true
-        settings.loadWithOverviewMode = true
-        settings.useWideViewPort = true
-        settings.setSupportMultipleWindows(false)
-        settings.cacheMode = WebSettings.LOAD_DEFAULT
-        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        hunterBridge = NativeHunterBridge(this, webView)
+
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            allowFileAccess = false
+            allowContentAccess = true
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            setSupportMultipleWindows(false)
+            cacheMode = WebSettings.LOAD_DEFAULT
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        }
 
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
@@ -265,19 +553,25 @@ class MainActivity : AppCompatActivity() {
         webView.webChromeClient = WebChromeClient()
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val url = request?.url ?: return null
+                return assetLoader.shouldInterceptRequest(url)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
                 val uri = request?.url ?: return false
+                if (uri.host.equals(ASSET_HOST, ignoreCase = true)) {
+                    return false
+                }
                 val scheme = uri.scheme?.lowercase() ?: ""
                 if (scheme != "http" && scheme != "https") {
                     return true
-                }
-                val appHost = Uri.parse(APP_URL).host ?: ""
-                // Keep app navigation inside WebView; open external links (e.g. LinkedIn, profile URLs) in browser.
-                if (uri.host != null && uri.host.equals(appHost, ignoreCase = true)) {
-                    return false
                 }
                 return try {
                     startActivity(Intent(Intent.ACTION_VIEW, uri))
@@ -286,73 +580,7 @@ class MainActivity : AppCompatActivity() {
                     false
                 }
             }
-
-            override fun onReceivedError(
-                view: WebView?,
-                request: WebResourceRequest?,
-                error: WebResourceError?
-            ) {
-                if (request?.isForMainFrame == true) {
-                    val offlineHtml = """
-                        <!doctype html>
-                        <html>
-                        <head>
-                          <meta name="viewport" content="width=device-width,initial-scale=1"/>
-                          <style>
-                            body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
-                            background:linear-gradient(180deg,#050a26,#0d1244,#170e45);color:#f1f5f9;
-                            font-family:sans-serif;text-align:center;padding:24px;}
-                            .card{max-width:340px;padding:24px;border-radius:18px;border:1px solid #00e5ff66;background:#070e36;}
-                            h1{font-size:20px;margin:0 0 8px;color:#00e5ff;}
-                            p{font-size:13px;color:#cbd5e1;line-height:1.5;}
-                            a{display:inline-block;margin-top:16px;padding:10px 22px;border-radius:999px;
-                            background:linear-gradient(90deg,#00d9ff,#a855f7);color:#020518;font-weight:700;text-decoration:none;}
-                          </style>
-                        </head>
-                        <body>
-                          <div class="card">
-                            <h1>Directory Collector</h1>
-                            <p>Internet connection is required to load the app. Please check your connection and retry.</p>
-                            <a href="$APP_URL">Retry</a>
-                          </div>
-                        </body>
-                        </html>
-                    """.trimIndent()
-                    view?.loadDataWithBaseURL(null, offlineHtml, "text/html", "UTF-8", null)
-                }
-            }
         }
-
-        webView.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-            if (url.startsWith("blob:") || url.startsWith("data:")) {
-                Toast.makeText(
-                    this,
-                    "Exports work best via Copy / browser download.",
-                    Toast.LENGTH_SHORT
-                ).show()
-                return@DownloadListener
-            }
-            try {
-                val request = DownloadManager.Request(Uri.parse(url))
-                request.setMimeType(mimeType)
-                val cookies = CookieManager.getInstance().getCookie(url)
-                request.addRequestHeader("cookie", cookies)
-                request.addRequestHeader("User-Agent", userAgent)
-                request.setTitle(URLUtil.guessFileName(url, contentDisposition, mimeType))
-                request.setNotificationVisibility(
-                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
-                )
-                request.setDestinationInExternalPublicDir(
-                    Environment.DIRECTORY_DOWNLOADS,
-                    URLUtil.guessFileName(url, contentDisposition, mimeType)
-                )
-                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                dm.enqueue(request)
-                Toast.makeText(this, "Downloading file...", Toast.LENGTH_SHORT).show()
-            } catch (_: Exception) {
-                Toast.makeText(this, "Unable to start download.", Toast.LENGTH_SHORT).show()
-            }
-        })
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -367,7 +595,7 @@ class MainActivity : AppCompatActivity() {
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState)
         } else {
-            webView.loadUrl(APP_URL)
+            webView.loadUrl(START_URL)
         }
     }
 
@@ -385,7 +613,7 @@ class MainActivity : AppCompatActivity() {
 }
 `;
 
-const GITHUB_ACTIONS_YML = `name: Build Directory Collector APK
+export const GITHUB_ACTIONS_APK_WORKFLOW = `name: Build Directory Collector APK
 
 on:
   workflow_dispatch:
@@ -400,6 +628,49 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install web dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build standalone web bundle for Android assets
+        env:
+          VITE_BASE: './'
+        run: npm run build
+
+      - name: Generate Android project & embed compiled UI
+        run: |
+          cat << 'EOF' > ./gen-android.ts
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import { getAndroidProjectFiles } from './src/utils/androidProjectBundle.ts';
+
+          const out = 'android-project';
+          fs.rmSync(out, { recursive: true, force: true });
+          for (const f of getAndroidProjectFiles()) {
+            const p = path.join(out, f.path);
+            fs.mkdirSync(path.dirname(p), { recursive: true });
+            fs.writeFileSync(p, f.content, 'utf8');
+          }
+
+          // Copy real compiled Vite dist/ directly into app/src/main/assets/www/
+          const wwwDir = path.join(out, 'app/src/main/assets/www');
+          fs.cpSync('dist', wwwDir, { recursive: true, force: true });
+          // Remove unused chat screenshots so APK stays lean
+          fs.rmSync(path.join(wwwDir, 'assets/aistudio'), { recursive: true, force: true });
+
+          const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || '';
+          if (sdk) {
+            fs.writeFileSync(path.join(out, 'local.properties'), \`sdk.dir=\${sdk}\\n\`, 'utf8');
+          }
+          console.log('Android project & offline UI bundle ready.');
+          EOF
+          npx tsx ./gen-android.ts
+          rm -f ./gen-android.ts
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -412,39 +683,30 @@ jobs:
           gradle-version: '8.7'
 
       - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+        run: gradle -p android-project assembleDebug --no-daemon
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: DirectoryCollector-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: android-project/app/build/outputs/apk/debug/app-debug.apk
 `;
 
-const BUILD_APK_MD = `# Directory Collector — Android APK Build Project
+const BUILD_APK_MD = `# Directory Collector — Standalone Android APK Project
 
 **Copyright © 2026 [Bikash Ahammed](https://www.linkedin.com/in/bikash-ahammed-b351b7443). All Rights Reserved.**
 
-> Note: The web demo build environment does not have Java, Gradle, or the Android SDK installed, so a binary \`.apk\` file cannot be compiled directly in the browser/container.
-> This folder contains the complete, ready-to-build Android project so you can generate the real installable **\`DirectoryCollector.apk\`** in ~2 minutes with zero coding.
+This Android project bundles the **real compiled React UI** offline inside \`app/src/main/assets/www/\` (served via \`WebViewAssetLoader\`) and executes real HTTP + hidden WebView DOM extraction natively through \`NativeHunterBridge.kt\` — no external server, no 404, and no API key required.
 
-## Option 1: Build APK Online with GitHub Actions (No Android Studio needed)
-1. Upload the contents of this \`android-project/\` folder to a new GitHub repository (including \`.github/workflows/build-apk.yml\`).
-2. Open the **Actions** tab on GitHub and click **Build Directory Collector APK → Run workflow**.
-3. Wait ~2 minutes, then download **\`DirectoryCollector-APK\`** (contains \`app-debug.apk\`) from the workflow run artifacts.
-4. Install \`app-debug.apk\` on your Android phone.
+## Build Automatically with GitHub Actions
+1. Push this repository to GitHub (includes \`.github/workflows/build-apk.yml\`).
+2. Open the **Actions** tab → **Build Directory Collector APK**.
+3. After it finishes with a green checkmark, download **Artifacts → DirectoryCollector-APK** and unzip \`app-debug.apk\`.
 
-## Option 2: Build APK Locally in Android Studio
-1. Open **Android Studio** and select **Open** → pick this \`android-project/\` folder.
-2. Wait for Gradle Sync to finish.
+## Build Locally in Android Studio
+1. Run \`VITE_BASE=./ npm run build\` in the repo root and copy \`dist/\` into \`android-project/app/src/main/assets/www/\`.
+2. Open \`android-project/\` in **Android Studio**.
 3. Click **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
-4. Your installable APK will be saved at:
-   \`app/build/outputs/apk/debug/app-debug.apk\`
-
-## বাংলায় সংক্ষিপ্ত নিয়ম
-১. Android Studio না থাকলে এই \`android-project/\` ফোল্ডারের সব ফাইল (\`.github/workflows/build-apk.yml\` সহ) একটি নতুন GitHub repo-তে আপলোড করুন।
-২. GitHub-এর **Actions** ট্যাবে গিয়ে **Build Directory Collector APK** চালান।
-৩. ২ মিনিট পর **Artifacts** থেকে আসল \`app-debug.apk\` ফাইলটি ডাউনলোড করে আপনার ফোনে ইনস্টল করুন।
 `;
 
 export function getAndroidProjectFiles(): AndroidProjectFile[] {
@@ -465,14 +727,14 @@ export function getAndroidProjectFiles(): AndroidProjectFile[] {
       content: MIPMAP_LAUNCHER_XML,
     },
     {
-      path: 'app/src/main/java/com/bikashahammed/businesslinkhunter/bridge/NativeHunterBridge.kt',
-      content: ANDROID_NATIVE_BRIDGE_KOTLIN,
+      path: 'app/src/main/java/com/bikashahammed/directorycollector/NativeHunterBridge.kt',
+      content: NATIVE_BRIDGE_KT,
     },
     {
       path: 'app/src/main/java/com/bikashahammed/directorycollector/MainActivity.kt',
       content: MAIN_ACTIVITY_KT,
     },
-    { path: '.github/workflows/build-apk.yml', content: GITHUB_ACTIONS_YML },
+    { path: '.github/workflows/build-apk.yml', content: GITHUB_ACTIONS_APK_WORKFLOW },
     { path: 'BUILD_APK.md', content: BUILD_APK_MD },
   ];
 }

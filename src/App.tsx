@@ -73,6 +73,7 @@ import {
   exportAsTxt,
   exportAsXlsx,
 } from './utils/exporters.ts';
+import { extractPageOnAndroid, isAndroidApp } from './utils/androidRuntimeAdapter.ts';
 import { AUTHOR_LINKEDIN, AUTHOR_NAME } from './utils/chromeExtensionBuilder.ts';
 import {
   ALL_COLUMNS,
@@ -413,16 +414,24 @@ export default function App() {
 
       let data: HunterPageResponse | null = null;
       try {
-        const res = await fetch('/api/business-link-hunter-page', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            url: currentUrl,
+        if (isAndroidApp()) {
+          data = await extractPageOnAndroid(
+            currentUrl,
             includeSubcategories,
             includeExternalCardSites,
-          }),
-        });
-        data = (await res.json()) as HunterPageResponse;
+          );
+        } else {
+          const res = await fetch('/api/business-link-hunter-page', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              url: currentUrl,
+              includeSubcategories,
+              includeExternalCardSites,
+            }),
+          });
+          data = (await res.json()) as HunterPageResponse;
+        }
       } catch (err) {
         data = {
           ok: false,
@@ -750,7 +759,7 @@ export default function App() {
           aria-hidden="true"
         >
           <img
-            src="/src/assets/images/cosmic_dark_wallpaper_1798045228683.jpg"
+            src={`${import.meta.env.BASE_URL}src/assets/images/cosmic_dark_wallpaper_1798045228683.jpg`}
             alt=""
             referrerPolicy="no-referrer"
             className="cosmic-wallpaper-img"
@@ -845,8 +854,8 @@ export default function App() {
 
             {/* Menu Items */}
             <nav className="relative z-10 flex-1 px-3.5 pb-4 space-y-3">
-              {/* Slot replacing "Advance Toolkit Pro": Extension menu (Demo Only — NOT inside ZIP) */}
-              {ctrl('menuExtension').visible && (
+              {/* Slot replacing "Advance Toolkit Pro": Extension menu (Web Demo Only — NOT inside ZIP or APK) */}
+              {!isAndroidApp() && ctrl('menuExtension').visible && (
                 <button
                   type="button"
                   disabled={!ctrl('menuExtension').enabled}

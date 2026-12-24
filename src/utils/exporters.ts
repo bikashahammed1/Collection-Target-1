@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import type { HunterItem } from '../../shared/types.ts';
+import { isAndroidApp, saveBlobOnAndroid } from './androidRuntimeAdapter.ts';
 
 function sanitizeCsvCell(value: string | number): string {
   const str = String(value ?? '');
@@ -9,6 +10,10 @@ function sanitizeCsvCell(value: string | number): string {
 }
 
 function triggerDownload(blob: Blob, filename: string): void {
+  if (isAndroidApp()) {
+    void saveBlobOnAndroid(blob, filename, blob.type || 'application/octet-stream');
+    return;
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

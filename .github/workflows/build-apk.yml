@@ -13,17 +13,26 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js
+      - name: Set up Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
-      - name: Generate Android project from source bundle
+      - name: Install web dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build standalone web bundle for Android assets
+        env:
+          VITE_BASE: './'
+        run: npm run build
+
+      - name: Generate Android project & embed compiled UI
         run: |
           cat << 'EOF' > ./gen-android.ts
           import fs from 'node:fs';
           import path from 'node:path';
           import { getAndroidProjectFiles } from './src/utils/androidProjectBundle.ts';
+
           const out = 'android-project';
           fs.rmSync(out, { recursive: true, force: true });
           for (const f of getAndroidProjectFiles()) {
@@ -31,13 +40,20 @@ jobs:
             fs.mkdirSync(path.dirname(p), { recursive: true });
             fs.writeFileSync(p, f.content, 'utf8');
           }
+
+          // Copy real compiled Vite dist/ directly into app/src/main/assets/www/
+          const wwwDir = path.join(out, 'app/src/main/assets/www');
+          fs.cpSync('dist', wwwDir, { recursive: true, force: true });
+          // Remove unused chat screenshots so APK stays lean
+          fs.rmSync(path.join(wwwDir, 'assets/aistudio'), { recursive: true, force: true });
+
           const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || '';
           if (sdk) {
             fs.writeFileSync(path.join(out, 'local.properties'), `sdk.dir=${sdk}\n`, 'utf8');
           }
-          console.log('Generated', getAndroidProjectFiles().length, 'Android files');
+          console.log('Android project & offline UI bundle ready.');
           EOF
-          npx --yes tsx ./gen-android.ts
+          npx tsx ./gen-android.ts
           rm -f ./gen-android.ts
 
       - name: Set up JDK 17
