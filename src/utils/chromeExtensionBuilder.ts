@@ -222,10 +222,13 @@ function runDomExtraction(options) {
     'sportsactivitylocation','touristattraction','educationalorganization'
   ]);
   const SOCIAL_HOSTS = new Set([
+    't.co','lnkd.in','wa.me','t.me','bit.ly','tinyurl.com','goo.gl','ow.ly','rb.gy',
+    'google.com','bing.com','duckduckgo.com','wikipedia.org'
+  ]);
+  const SOCIAL_PROFILE_HOSTS = new Set([
     'facebook.com','fb.com','instagram.com','twitter.com','x.com','linkedin.com',
-    'youtube.com','tiktok.com','pinterest.com','reddit.com','whatsapp.com','wa.me',
-    't.me','bit.ly','tinyurl.com','goo.gl','ow.ly','rb.gy','google.com','bing.com',
-    'duckduckgo.com','wikipedia.org','github.com','medium.com','yelp.com'
+    'youtube.com','youtu.be','tiktok.com','pinterest.com','reddit.com','snapchat.com',
+    'whatsapp.com','discord.com','github.com','medium.com','vimeo.com','flickr.com','yelp.com'
   ]);
   const STATIC_EXT = /\\.(pdf|jpe?g|png|gif|webp|svg|ico|mp4|webm|mp3|zip|rar|7z|tar|gz|exe|apk|css|js|json|xml|txt|csv|xlsx?|docx?|woff2?|ttf)(\\?|$)/i;
   const EXCLUDED_PATHS = /(^|\\\/)(cdn-cgi|login|signin|logout|register|signup|account|auth|privacy|terms|legal|cookie|about|about-us|contact|contact-us|support|help|faq|blog|news|press|articles|careers|jobs|pricing|advertise|search|filter|cart|checkout|sitemap|wp-admin|api)(\\/|$|-)/i;
@@ -453,11 +456,17 @@ function runDomExtraction(options) {
           score: 22, extractionStatus: 'Fallback (General Link)', bucket: 'general'
         });
       } else { excludedCount++; }
-    } else if (includeExternalCardSites && (inRepCard || hasCardCls || hasSignals)) {
+    } else if (
+      (includeExternalCardSites && (inRepCard || hasCardCls || hasSignals || name !== 'Not Detected')) ||
+      (SOCIAL_PROFILE_HOSTS.has(n.regHost) && name !== 'Not Detected' && (inRepCard || hasCardCls || hasSignals))
+    ) {
       candidates.push({
         businessName: name, profileUrl: n.normalizedUrl, dedupeKey: n.dedupeKey,
-        sourcePageUrl: pageUrl, detectionMethod: 'External Card Website',
-        score: Math.max(score, 26), extractionStatus: 'Extracted (External Card)', bucket: 'external'
+        sourcePageUrl: pageUrl,
+        detectionMethod: SOCIAL_PROFILE_HOSTS.has(n.regHost) ? 'Social Media Profile' : 'External Card Website',
+        score: Math.max(score, SOCIAL_PROFILE_HOSTS.has(n.regHost) ? 48 : 26),
+        extractionStatus: SOCIAL_PROFILE_HOSTS.has(n.regHost) ? 'Extracted (Social Profile)' : 'Extracted (External Card)',
+        bucket: 'external'
       });
     } else { excludedCount++; }
   });
@@ -694,8 +703,7 @@ const POPUP_HTML = `<!doctype html>
 
       <div class="checks">
         <label><input type="checkbox" id="chkSub" /> Subcategories</label>
-        <label><input type="checkbox" id="chkExt" /> External Card Sites</label>
-        <label><input type="checkbox" id="chkDedup" checked /> Remove Duplicates</label>
+        <label><input type="checkbox" id="chkExt" checked /> External Card Sites</label>
       </div>
 
       <div class="actions">
@@ -869,17 +877,8 @@ btnExtractTab.addEventListener('click', async () => {
       args: [opts]
     });
 
-    let items = (result && result.items) || [];
-    let dupes = 0;
-    if (document.getElementById('chkDedup').checked) {
-      const seen = new Set();
-      const unique = [];
-      items.forEach((it) => {
-        if (seen.has(it.dedupeKey)) dupes++;
-        else { seen.add(it.dedupeKey); unique.push(it); }
-      });
-      items = unique;
-    }
+    const items = (result && result.items) || [];
+    const dupes = 0;
 
     renderItems(items, (result && result.totalDiscovered) || 0, dupes);
     statusEl.textContent = items.length > 0
@@ -943,8 +942,7 @@ const DASHBOARD_HTML = `<!doctype html>
             <option value="multi">Multi-Page Extraction (Unlimited)</option>
           </select>
           <label><input type="checkbox" id="optSub" /> Include Subcategories</label>
-          <label><input type="checkbox" id="optExt" /> Include External Card Websites</label>
-          <label><input type="checkbox" id="optDedup" checked /> Remove Duplicate URLs</label>
+          <label><input type="checkbox" id="optExt" checked /> Include External Card Websites</label>
         </div>
         <div class="btn-row">
           <button id="btnStart" class="primary">Extract Profile URLs</button>
@@ -1195,8 +1193,6 @@ el('btnStart').addEventListener('click', async () => {
   const multi = el('scopeSel').value === 'multi';
   const includeSubcategories = el('optSub').checked;
   const includeExternalCardSites = el('optExt').checked;
-  const dedup = el('optDedup').checked;
-
   running = true; paused = false; stopped = false;
   el('btnStart').disabled = true; el('btnPause').disabled = false; el('btnStop').disabled = false; el('btnResume').disabled = true;
 
@@ -1228,8 +1224,12 @@ el('btnStart').addEventListener('click', async () => {
       stats.discovered += res.totalDiscovered || 0;
       stats.excluded += res.excludedCount || 0;
       (res.items || []).forEach((it) => {
-        if (dedup && seenKeys.has(it.dedupeKey)) stats.dupes++;
-        else { seenKeys.add(it.dedupeKey); allItems.push(it); }
+          if (seenKeys.has(it.dedupeKey)) {
+            stats.dupes++;
+          } else {
+            seenKeys.add(it.dedupeKey);
+            allItems.push(it);
+          }
       });
       if (multi) {
         (res.nextPaginationUrls || []).concat(includeSubcategories ? (res.subcategoryUrls || []) : []).forEach((u) => {

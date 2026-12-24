@@ -50,28 +50,12 @@ const SCHEMA_BUSINESS_TYPES = new Set([
 ]);
 
 const SOCIAL_AND_SHORTENER_HOSTS = new Set([
-  'facebook.com',
-  'fb.com',
-  'fb.me',
-  'instagram.com',
-  'twitter.com',
-  'x.com',
   't.co',
-  'linkedin.com',
   'lnkd.in',
-  'youtube.com',
-  'youtu.be',
-  'tiktok.com',
-  'pinterest.com',
   'pin.it',
-  'reddit.com',
-  'snapchat.com',
-  'whatsapp.com',
   'wa.me',
   't.me',
   'telegram.me',
-  'discord.gg',
-  'discord.com',
   'bit.ly',
   'tinyurl.com',
   'goo.gl',
@@ -97,6 +81,28 @@ const SOCIAL_AND_SHORTENER_HOSTS = new Set([
   'bing.com',
   'google.com',
   'yahoo.com',
+]);
+
+const SOCIAL_PROFILE_HOSTS = new Set([
+  'facebook.com',
+  'fb.com',
+  'instagram.com',
+  'twitter.com',
+  'x.com',
+  'linkedin.com',
+  'youtube.com',
+  'youtu.be',
+  'tiktok.com',
+  'pinterest.com',
+  'reddit.com',
+  'snapchat.com',
+  'whatsapp.com',
+  'discord.com',
+  'github.com',
+  'medium.com',
+  'vimeo.com',
+  'flickr.com',
+  'yelp.com',
 ]);
 
 const STATIC_EXTENSIONS_REGEX =
@@ -940,7 +946,11 @@ function stage3ExtractFromHtml(
       excludedCount++;
       continue;
     }
-    if (isSocialOrExcludedHost(norm.hostname) || isExcludedUrl(norm.pathname, norm.search)) {
+    if (
+      isSocialOrExcludedHost(norm.hostname) &&
+      !SOCIAL_PROFILE_HOSTS.has(norm.registrableHost)
+      || isExcludedUrl(norm.pathname, norm.search)
+    ) {
       excludedCount++;
       continue;
     }
@@ -990,7 +1000,11 @@ function stage3ExtractFromHtml(
       excludedCount++;
       continue;
     }
-    if (isSocialOrExcludedHost(norm.hostname) || isExcludedUrl(norm.pathname, norm.search)) {
+    if (
+      isSocialOrExcludedHost(norm.hostname) &&
+      !SOCIAL_PROFILE_HOSTS.has(norm.registrableHost)
+      || isExcludedUrl(norm.pathname, norm.search)
+    ) {
       excludedCount++;
       continue;
     }
@@ -1046,7 +1060,11 @@ function stage3ExtractFromHtml(
       return;
     }
 
-    if (isSocialOrExcludedHost(norm.hostname) || isExcludedUrl(norm.pathname, norm.search)) {
+    if (
+      isSocialOrExcludedHost(norm.hostname) &&
+      !SOCIAL_PROFILE_HOSTS.has(norm.registrableHost)
+      || isExcludedUrl(norm.pathname, norm.search)
+    ) {
       excludedCount++;
       return;
     }
@@ -1219,15 +1237,35 @@ function stage3ExtractFromHtml(
       } else {
         excludedCount++;
       }
-    } else if (options.includeExternalCardSites && (inRepeatingCard || hasCardParentClass || hasTelOrAddressSignal)) {
+    } else if (
+      options.includeExternalCardSites &&
+      (inRepeatingCard || hasCardParentClass || hasTelOrAddressSignal || hasDetectedName)
+    ) {
       candidates.push({
         businessName: resolvedName,
         profileUrl: norm.normalizedUrl,
         dedupeKey: norm.dedupeKey,
         sourcePageUrl: pageUrl,
-        detectionMethod: 'External Card Website',
-        score: Math.max(score, 24),
+        detectionMethod: SOCIAL_PROFILE_HOSTS.has(norm.registrableHost)
+          ? 'Social Media Profile'
+          : 'External Card Website',
+        score: Math.max(score, SOCIAL_PROFILE_HOSTS.has(norm.registrableHost) ? 48 : 24),
         extractionStatus: 'Extracted (External Card)',
+        bucket: 'external',
+      });
+    } else if (
+      SOCIAL_PROFILE_HOSTS.has(norm.registrableHost) &&
+      hasDetectedName &&
+      (inRepeatingCard || hasCardParentClass || hasTelOrAddressSignal)
+    ) {
+      candidates.push({
+        businessName: resolvedName,
+        profileUrl: norm.normalizedUrl,
+        dedupeKey: norm.dedupeKey,
+        sourcePageUrl: pageUrl,
+        detectionMethod: 'Social Media Profile',
+        score: Math.max(score, 48),
+        extractionStatus: 'Extracted (Social Profile)',
         bucket: 'external',
       });
     } else {

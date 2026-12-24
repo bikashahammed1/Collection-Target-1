@@ -146,12 +146,17 @@ export async function saveBlobOnAndroid(
 }
 
 const EXCLUDED_HOSTS = new Set([
-  'facebook.com', 'fb.com', 'instagram.com', 'twitter.com', 'x.com', 't.co',
-  'linkedin.com', 'youtube.com', 'youtu.be', 'tiktok.com', 'pinterest.com',
-  'reddit.com', 'whatsapp.com', 'wa.me', 't.me', 'discord.gg', 'bit.ly',
-  'tinyurl.com', 'goo.gl', 'google.com', 'maps.google.com', 'yelp.com',
-  'duckduckgo.com', 'bing.com', 'yahoo.com', 'wikipedia.org',
+  't.co', 'lnkd.in', 'lnk.to', 'pin.it', 'wa.me', 't.me', 'discord.gg', 'bit.ly',
+  'tinyurl.com', 'goo.gl', 'ow.ly', 'rb.gy', 'shorturl.at', 'cutt.ly',
+  'maps.google.com', 'google.com', 'duckduckgo.com', 'bing.com', 'yahoo.com',
+  'wikipedia.org',
   'play.google.com', 'apps.apple.com',
+]);
+const SOCIAL_PROFILE_HOSTS = new Set([
+  'facebook.com', 'fb.com', 'instagram.com', 'twitter.com', 'x.com',
+  'linkedin.com', 'youtube.com', 'youtu.be', 'tiktok.com', 'pinterest.com',
+  'reddit.com', 'snapchat.com', 'whatsapp.com', 'discord.com', 'vimeo.com',
+  'flickr.com', 'github.com', 'medium.com', 'yelp.com',
 ]);
 
 const STATIC_EXT = /\.(pdf|jpe?g|png|gif|webp|svg|ico|mp4|mp3|zip|css|js|json|xml|rss|txt|csv|xlsx?|woff2?|ttf)(\?|$)/i;
@@ -196,6 +201,10 @@ function cleanName(raw: string): string {
 function extractNameFromAnchor(el: Element): string {
   const direct = cleanName(el.textContent || '');
   if (direct !== 'Not Detected') return direct;
+  for (const attr of ['aria-label', 'title', 'data-name', 'data-title', 'data-business-name']) {
+    const named = cleanName(el.getAttribute(attr) || '');
+    if (named !== 'Not Detected') return named;
+  }
   const heading = el.closest('article, li, [class*="card"], [class*="listing"], [class*="item"], section')
     ?.querySelector('h1, h2, h3, h4, strong');
   if (heading) {
@@ -410,9 +419,15 @@ export async function extractPageOnAndroid(
       if (EXCLUDED_PATH.test(pathLower) || SUBCATEGORY_PATH.test(pathLower)) {
         score -= 40;
       }
-    } else if (includeExternalCardSites && inCard && !EXCLUDED_HOSTS.has(linkHost)) {
-      score += 42;
-      method = 'External Card Website';
+    } else if (
+      !EXCLUDED_HOSTS.has(linkHost) &&
+      (
+        (includeExternalCardSites && (inCard || extractNameFromAnchor(a) !== 'Not Detected')) ||
+        (SOCIAL_PROFILE_HOSTS.has(linkHost) && (inCard || extractNameFromAnchor(a) !== 'Not Detected'))
+      )
+    ) {
+      score += SOCIAL_PROFILE_HOSTS.has(linkHost) ? 48 : 42;
+      method = SOCIAL_PROFILE_HOSTS.has(linkHost) ? 'Social Media Profile' : 'External Card Website';
     } else {
       excludedCount++;
       return;

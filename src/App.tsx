@@ -205,8 +205,8 @@ export default function App() {
   // Input & options (Auto-save removed; duplicate removal runs automatically hidden)
   const [urlInput, setUrlInput] = useState('');
   const [scope, setScope] = useState<ExtractionScope>('single');
-  const [includeSubcategories, setIncludeSubcategories] = useState(false);
-  const [includeExternalCardSites, setIncludeExternalCardSites] = useState(false);
+  const [includeSubcategories, setIncludeSubcategories] = useState(true);
+  const [includeExternalCardSites, setIncludeExternalCardSites] = useState(true);
 
   // Extraction execution state
   const [isRunning, setIsRunning] = useState(false);
