@@ -13,6 +13,33 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Generate Android project from source bundle
+        run: |
+          cat << 'EOF' > ./gen-android.ts
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import { getAndroidProjectFiles } from './src/utils/androidProjectBundle.ts';
+          const out = 'android-project';
+          fs.rmSync(out, { recursive: true, force: true });
+          for (const f of getAndroidProjectFiles()) {
+            const p = path.join(out, f.path);
+            fs.mkdirSync(path.dirname(p), { recursive: true });
+            fs.writeFileSync(p, f.content, 'utf8');
+          }
+          const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || '';
+          if (sdk) {
+            fs.writeFileSync(path.join(out, 'local.properties'), `sdk.dir=${sdk}\n`, 'utf8');
+          }
+          console.log('Generated', getAndroidProjectFiles().length, 'Android files');
+          EOF
+          npx --yes tsx ./gen-android.ts
+          rm -f ./gen-android.ts
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
